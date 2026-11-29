@@ -15,6 +15,8 @@ A version-1 pack has `schemaVersion`, `id`, `title`, `cards`. Each card has:
 - `sources:[{id,page,figure?}]`: bibliography IDs and exact PDF viewer pages, never file paths. The static prototype accepts TB-01/TB-02 or an original contribution. A production source catalog must register additional teacher sources before expanding this vocabulary.
 - Explicit provisional `level`, `related` IDs, and a curated registry `graphId` or null. No executable HTML, raw SVG, graph code, private images or inline graphSpec are submission fields.
 
+Write for fast memory refresh, not first-time instruction. Use a short concept headline, one or two sentences for the mechanism, and a takeaway that adds a distinction, formula or common trap instead of repeating the headline. Keep background and extended examples in Closer look. Preserve essential conditions such as ceteris paribus; brevity must not change the economics. Unit descriptions should be scan-friendly topic lists.
+
 Strings are rendered as escaped text. Validation is neither economics verification nor publication permission. Qualitative cards should not introduce HL calculations or claim official syllabus mapping from the incomplete source collection. Keep one idea per swipe; no answer reveal or practice gate is introduced.
 
 ## Private Authoring
