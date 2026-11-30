@@ -5,8 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Graph reconstruction review</title>
   <link rel="stylesheet" href="graph.css">
+  <link rel="stylesheet" href="data-chart.css">
   <script src="vendor/d3.min.js"></script>
   <script src="graph.js"></script>
+  <script src="data-chart.js"></script>
   <style>
     :root { color-scheme:light; --paper:#eff1f5; --ink:#4c4f69; --line:#bcc0cc; --accent:#8839ef; }
     :root[data-theme="dark"] { color-scheme:dark; --paper:#1e1e2e; --ink:#cdd6f4; --line:#585b70; --accent:#cba6f7; }
@@ -38,11 +40,12 @@
       if (!response.ok) throw new Error('Draft file unavailable.');
       return response.json();
     }).then(spec => {
-      const result = EconGraphs.validate(spec);
+      const engine = spec.kind === 'data' ? EconDataCharts : EconGraphs;
+      const result = engine.validate(spec);
       document.querySelector('#validation').textContent = result.valid ? 'Structural checks passed. Economic fidelity and publication approval remain unverified.' : result.errors.join('\n');
       if (!result.valid) return;
       document.querySelector('#title').textContent = spec.title;
-      document.querySelector('#native').append(EconGraphs.render(spec, document));
+      document.querySelector('#native').append(engine.render(spec, document));
     }).catch(error => { document.querySelector('#validation').textContent = error.message; });
   </script>
 </body>

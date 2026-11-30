@@ -11,6 +11,8 @@ function createReviewServer(id, workspace = root) {
     ["/", ["scripts/graph-review.html", "text/html; charset=utf-8"]],
     ["/graph.js", ["graph.js", "text/javascript"]],
     ["/graph.css", ["graph.css", "text/css"]],
+    ["/data-chart.js", ["data-chart.js", "text/javascript"]],
+    ["/data-chart.css", ["data-chart.css", "text/css"]],
     ["/vendor/d3.min.js", ["vendor/d3.min.js", "text/javascript"]],
     ["/source.png", [inputs.source, "image/png"]],
     ["/spec.json", [inputs.draft, "application/json"]],
@@ -61,9 +63,12 @@ async function capture(id, workspace = root) {
   const hash = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
   const specSha256 = hash(draftPath), sourceSha256 = hash(sourcePath);
   const rendererPath = path.join(workspace, "graph.js"), stylesheetPath = path.join(workspace, "graph.css");
+  const dataRendererPath = path.join(workspace, "data-chart.js"), dataStylesheetPath = path.join(workspace, "data-chart.css");
   const rendererSha256 = hash(rendererPath), stylesheetSha256 = hash(stylesheetPath);
+  const dataRendererSha256 = hash(dataRendererPath), dataStylesheetSha256 = hash(dataStylesheetPath);
   const spec = JSON.parse(fs.readFileSync(draftPath, "utf8"));
-  const valid = require("../graph.js").validate(spec);
+  const engine = spec.kind === "data" ? require("../data-chart.js") : require("../graph.js");
+  const valid = engine.validate(spec);
   if (!valid.valid) throw new Error(`Validate draft before capture: ${valid.errors.join("; ")}`);
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   let browser;
@@ -76,22 +81,31 @@ async function capture(id, workspace = root) {
       for (const width of [390, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(`http://127.0.0.1:${server.address().port}/`);
-        await page.locator("#native svg").waitFor();
+        // The top-level graph only: multipanel output nests one chart SVG per panel.
+        const graphRoot = page.locator("#native > svg").first();
+        await graphRoot.waitFor();
         await page.locator(`[data-mode="${theme}"]`).click();
         await page.locator("#original").evaluate(img => img.decode());
-        const arrowCheck = await page.locator("#native svg").evaluate((svg, spec) => {
+        const arrowCheck = await graphRoot.evaluate((svg, spec) => {
           const errors = [];
           const box = svg.getBoundingClientRect();
           for (const text of svg.querySelectorAll("text")) {
             const r = text.getBoundingClientRect();
             if (r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1) errors.push(`Clipped graph text: ${text.textContent}`);
           }
-          if (svg.querySelectorAll(".graph-point").length !== spec.points.filter(p => p.marker !== false).length) errors.push("Unexpected point/anchor marker count");
-          for (const arrow of svg.querySelectorAll(".graph-arrow")) {
-            const id = arrow.getAttribute("marker-end").slice(5, -1);
-            const marker = svg.querySelector(`[id="${id}"]`);
-            if (!marker || marker.getAttribute("refX") !== "10" || marker.getAttribute("refY") !== "5" || marker.getAttribute("markerWidth") !== "11" || marker.getAttribute("orient") !== "auto-start-reverse") errors.push("Movement arrow tip/size/orientation mismatch");
-            if (getComputedStyle(arrow).strokeLinecap !== "butt") errors.push("Shaft must stop at its tip");
+          const kind = spec.kind || "chart";
+          if (kind === "chart") {
+            if (svg.querySelectorAll(".graph-point").length !== spec.points.filter(p => p.marker !== false).length) errors.push("Unexpected point/anchor marker count");
+            for (const arrow of svg.querySelectorAll(".graph-arrow")) {
+              const id = arrow.getAttribute("marker-end").slice(5, -1);
+              const marker = svg.querySelector(`[id="${id}"]`);
+              if (!marker || marker.getAttribute("refX") !== "10" || marker.getAttribute("refY") !== "5" || marker.getAttribute("markerWidth") !== "11" || marker.getAttribute("orient") !== "auto-start-reverse") errors.push("Movement arrow tip/size/orientation mismatch");
+              if (getComputedStyle(arrow).strokeLinecap !== "butt") errors.push("Shaft must stop at its tip");
+            }
+          } else if (kind === "schematic") {
+            if (svg.querySelectorAll(".graph-node").length !== spec.nodes.length) errors.push("Schematic node count differs from draft");
+          } else if (kind === "table") {
+            if (svg.querySelectorAll(".graph-table-row").length !== spec.rows.length) errors.push("Table row count differs from draft");
           }
           return errors;
         }, spec);
@@ -103,8 +117,8 @@ async function capture(id, workspace = root) {
       }
     }
     if (hash(draftPath) !== specSha256 || hash(sourcePath) !== sourceSha256) throw new Error("Source or draft changed during capture. Discard these previews and capture again.");
-    if (hash(rendererPath) !== rendererSha256 || hash(stylesheetPath) !== stylesheetSha256) throw new Error("Renderer or stylesheet changed during capture. Capture again with stable runtime files.");
-    const manifest = { specSha256, sourceSha256, rendererSha256, stylesheetSha256, screenshots: outputs, capturedAt: new Date().toISOString(), status: "visual_inspection_required" };
+    if (hash(rendererPath) !== rendererSha256 || hash(stylesheetPath) !== stylesheetSha256 || hash(dataRendererPath) !== dataRendererSha256 || hash(dataStylesheetPath) !== dataStylesheetSha256) throw new Error("Renderer or stylesheet changed during capture. Capture again with stable runtime files.");
+    const manifest = { specSha256, sourceSha256, rendererSha256, stylesheetSha256, dataRendererSha256, dataStylesheetSha256, screenshots: outputs, capturedAt: new Date().toISOString(), status: "visual_inspection_required" };
     const manifestPath = path.join(directory, "render-manifest.json");
     rejectLinkedOutput(manifestPath);
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);

@@ -8,7 +8,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const { createWorkflow, TASKS, MAX_JSON_BYTES } = require("../scripts/graph-work.cjs");
-const { CHECKS } = require("../scripts/graph-fidelity.cjs");
+const { CHECKS, auditReview } = require("../scripts/graph-fidelity.cjs");
+const { fixture: graphFixture } = require("./graphs.cjs");
 const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 
 // Synthetic fixtures test bookkeeping, not fidelity to a textbook image.
@@ -75,6 +76,34 @@ test("init creates missing templates only; next returns bounded exact source pac
   assert.equal(fs.readFileSync(draft, "utf8"), "keep existing broken draft");
   assert.equal(f.workflow.validate("demand").valid, false);
   assert.equal(f.workflow.status().tasks.length, 2);
+});
+
+test("packet returns the exact requested task and current status without initializing", t => {
+  const f = fixture(t);
+  const packet = f.workflow.packet("price-elasticity");
+  assert.equal(packet.id, "price-elasticity");
+  assert.equal(packet.paths.source, TASKS[1].source);
+  assert.equal(packet.sourceSha256, hash(fs.readFileSync(f.absolute(TASKS[1].source))));
+  assert.equal(packet.status, "pending");
+  assert.ok(Array.isArray(packet.errors));
+  assert.match(packet.previewCommand, /price-elasticity/);
+  assert.equal(fs.existsSync(f.absolute("private-sources/graph-work")), false);
+});
+
+test("scoped status excludes unrelated graph assets before reading their bytes", t => {
+  const f = fixture(t), originalOpen = fs.openSync;
+  const unrelated = path.resolve(f.absolute(TASKS[1].source));
+  fs.openSync = function (file, ...args) {
+    if (typeof file === "string" && path.resolve(file) === unrelated) throw new Error("Unrelated image must not be read");
+    return originalOpen.call(this, file, ...args);
+  };
+  try {
+    assert.deepEqual(f.workflow.status({ book: "TB-01", start: 114, end: 114 }).tasks.map(task => task.id), ["demand"]);
+    assert.deepEqual(f.workflow.status({ book: "TB-02", start: 1, end: 1401 }).tasks, []);
+    assert.ok(f.workflow.status().tasks[1].errors.some(error => error.includes("Unrelated image")));
+  } finally { fs.openSync = originalOpen; }
+  for (const scope of [null, {}, { book: "TB-03", start: 1, end: 2 }, { book: "TB-01", start: 3, end: 2 }, { book: "TB-01", start: 1, end: 2, extra: true }]) assert.throws(() => f.workflow.status(scope), /Invalid graph status scope/);
+  assert.equal(fs.existsSync(f.absolute("private-sources/graph-work")), false);
 });
 
 test("submit is immutable and idempotent; next advances only matching hashes", t => {
@@ -151,6 +180,38 @@ test("new submissions require an inventory/checklist; exact legacy snapshots rem
   evidence.uncertainties.push("A new revision must use the new gate.");
   writeJson(f.absolute(paths.evidence), evidence);
   assert.throws(() => f.workflow.submit("demand"), /fidelityReview/);
+});
+
+test("legacy submitted status warns on capture runtime hash changes without reading screenshot bytes", t => {
+  for (const [runtimeFile, component] of [["graph.js", "renderer"], ["graph.css", "stylesheet"]]) {
+    const f = fixture(t);
+    const { paths, evidence } = ready(f);
+    delete evidence.fidelityReview;
+    writeJson(f.absolute(paths.evidence), evidence);
+    const specJson = fs.readFileSync(f.absolute(paths.draft), "utf8"), evidenceJson = fs.readFileSync(f.absolute(paths.evidence), "utf8");
+    const sourceSha256 = evidence.sourceSha256, specSha256 = hash(specJson), evidenceSha256 = hash(evidenceJson);
+    const key = hash(JSON.stringify([1, sourceSha256, specSha256, evidenceSha256, "drafted_needs_review"]));
+    const snapshotPath = `${paths.submissions}/${key}.json`;
+    fs.mkdirSync(f.absolute(paths.submissions), { recursive: true });
+    writeJson(f.absolute(snapshotPath), { version: 1, id: "demand", status: "drafted_needs_review", sourceSha256, specSha256, evidenceSha256, specJson, evidenceJson });
+    const snapshotBytes = fs.readFileSync(f.absolute(snapshotPath));
+    const manifest = JSON.parse(fs.readFileSync(f.absolute("private-sources/graph-work/demand/render-manifest.json"), "utf8"));
+    fs.writeFileSync(f.absolute(manifest.screenshots[0].path), "not rehashed by status");
+
+    let status = f.workflow.status().tasks[0];
+    assert.equal(status.status, "submitted");
+    assert.equal(status.captureWarning, undefined);
+    fs.appendFileSync(f.absolute(runtimeFile), "\n/* runtime changed */\n");
+    status = f.workflow.status().tasks[0];
+    assert.equal(status.status, "submitted");
+    assert.equal(status.fidelityProtocol, "legacy-inspection-flags");
+    assert.deepEqual(status.captureWarning, {
+      code: "runtime_hash_mismatch",
+      mismatches: [component],
+      message: "Stored capture runtime differs; recapture and inspect before relying on it.",
+    });
+    assert.deepEqual(fs.readFileSync(f.absolute(snapshotPath)), snapshotBytes);
+  }
 });
 
 test("source inventory mismatches and failed visual checks block new submissions", t => {
@@ -237,7 +298,7 @@ test("draft-only task policy rejects reviewed, quantitative, mismatched and empt
 test("unknown and traversal ids are rejected before path access", t => {
   const f = fixture(t);
   for (const id of ["../demand", "..", "demand/../../x", "DEMAND", "constructor", "supply", "demand\\x"]) {
-    for (const method of ["paths", "validate", "submit"]) assert.throws(() => f.workflow[method](id));
+    for (const method of ["paths", "packet", "validate", "submit"]) assert.throws(() => f.workflow[method](id));
   }
 });
 
@@ -310,11 +371,19 @@ test("CLI rejects unsafe environment override and unsupported commands without i
   const result = spawnSync(process.execPath, [script, "init"], { env, encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /isolated fixtures/);
-  for (const args of [["publish"], ["next", "demand"], ["submit"], ["validate", "demand", "extra"]]) {
+  for (const args of [["publish"], ["next", "demand"], ["submit"], ["packet"], ["packet", "demand", "extra"], ["validate", "demand", "extra"]]) {
     const invalid = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
     assert.equal(invalid.status, 1);
     assert.match(invalid.stderr, /Usage:/);
   }
+  const unsafePacket = spawnSync(process.execPath, [script, "packet", "../demand"], { encoding: "utf8" });
+  assert.equal(unsafePacket.status, 1);
+  assert.match(unsafePacket.stderr, /Unsafe task id/);
+  const knownPacket = spawnSync(process.execPath, [script, "packet", "demand"], { encoding: "utf8" });
+  assert.equal(knownPacket.status, 0, knownPacket.stderr);
+  const packet = JSON.parse(knownPacket.stdout);
+  assert.equal(packet.id, "demand");
+  assert.ok(["pending", "stale", "submitted", "deferred"].includes(packet.status));
 });
 
 function acceptedPage(f, page = 12, book = "TB-01") {
@@ -433,4 +502,38 @@ test("registered non-demand graphs can be drafted; unsupported diagrams defer wi
   writeJson(p.transcriptPath, p.transcript);
   assert.equal(f.workflow.validate(id).valid, false);
   assert.throws(() => f.workflow.next("TB-01"), /provenance/);
+});
+
+
+function passedChecks() {
+  return Object.fromEntries(CHECKS.map(key => [key, { passed: true, notes: "Compared the source and all four current previews." }]));
+}
+
+test("family-specific source inventories audit schematic, table and multipanel specs", () => {
+  const hashes = { specSha256: "a".repeat(64), manifestSha256: "b".repeat(64) };
+  const checks = passedChecks();
+  const schematic = {
+    version: 1, kind: "schematic", id: "synthetic-map", title: "Map", description: "Two nodes.", coordinateMode: "schematic",
+    nodes: [{ id: "a", label: "A", x: 30, y: 50 }, { id: "b", label: "B", x: 70, y: 50 }],
+    connectors: [{ from: "a", to: "b", arrow: "end" }], bands: [], arcs: [], labels: [], review: { status: "draft", reviewer: null }
+  };
+  const schematicEvidence = { fidelityReview: { version: 1, ...hashes, sourceInventory: { kind: "schematic", layout: "Two labelled circles joined left to right.", nodeCount: 2, connectorCount: 1, bandCount: 0, arcCount: 0, labelCount: 0 }, checks } };
+  assert.equal(auditReview(schematic, schematicEvidence, hashes).valid, true);
+  schematicEvidence.fidelityReview.sourceInventory.nodeCount = 1;
+  assert.equal(auditReview(schematic, schematicEvidence, hashes).valid, false);
+
+  const table = {
+    version: 1, kind: "table", id: "synthetic-table", title: "Table", description: "Matrix.", coordinateMode: "schematic",
+    columns: ["", "B low", "B high"], rows: [{ label: "A low", cells: ["1, 1", "0, 2"] }, { label: "A high", cells: ["2, 0", "1, 1"] }],
+    review: { status: "draft", reviewer: null }
+  };
+  const tableEvidence = { fidelityReview: { version: 1, ...hashes, sourceInventory: { kind: "table", columns: table.columns, rows: table.rows }, checks } };
+  assert.equal(auditReview(table, tableEvidence, hashes).valid, true);
+
+  const one = graphFixture(); one.id = "panel-a"; one.title = "Panel A";
+  const two = graphFixture(); two.id = "panel-b"; two.title = "Panel B";
+  const multipanel = { version: 1, kind: "multipanel", id: "synthetic-panels", title: "Panels", description: "Two charts.", coordinateMode: "schematic", panels: [one, two], review: { status: "draft", reviewer: null } };
+  const panelInventory = panel => ({ axes: { x: panel.axes.x.label, y: panel.axes.y.label }, curves: panel.curves.map(curve => ({ id: curve.id, label: curve.label, shape: curve.shape || "piecewise" })) });
+  const multipanelEvidence = { fidelityReview: { version: 1, ...hashes, sourceInventory: { kind: "multipanel", panelCount: 2, panels: [panelInventory(one), panelInventory(two)] }, checks } };
+  assert.equal(auditReview(multipanel, multipanelEvidence, hashes).valid, true);
 });

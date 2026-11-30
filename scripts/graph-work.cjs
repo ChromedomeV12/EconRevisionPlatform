@@ -7,6 +7,7 @@ const os = require("node:os");
 const { reviewTemplate, auditReview } = require("./graph-fidelity.cjs");
 
 const MAX_JSON_BYTES = 128 * 1024;
+const MAX_CAPTURE_MANIFEST_BYTES = 16 * 1024;
 const WORK_DIR = "private-sources/graph-work";
 const TASKS = Object.freeze([
   Object.freeze({ id: "demand", source: "assets/diagrams/demand-figure-3-2.png", figure: "3.2", pdfPage: 114,
@@ -209,12 +210,15 @@ function createWorkflow({ root = path.resolve(__dirname, "..") } = {}) {
       const sourceSha256 = sourceHash(task);
       const draft = readJson(paths(id).draft);
       const spec = draft.value;
-      const result = require("../graph.js").validate(spec);
+      const kind = spec?.kind || "chart";
+      const engine = kind === "data" ? require("../data-chart.js") : require("../graph.js");
+      const result = engine.validate(spec);
       errors.push(...result.errors);
       if (spec?.id !== id) errors.push("Spec id must match task id");
-      if (spec?.coordinateMode !== "schematic") errors.push("Approved sources require schematic coordinates; no numerical PED inference");
+      if (kind !== "data" && spec?.coordinateMode !== "schematic") errors.push("Approved sources require schematic coordinates; no numerical PED inference");
+      if (kind === "data" && !["quantitative", "schematic"].includes(spec?.coordinateMode)) errors.push("Data charts require quantitative or schematic coordinates");
       if (spec?.review?.status !== "draft" || spec?.review?.reviewer !== null) errors.push("Private reconstruction must remain draft with reviewer null");
-      if (!Array.isArray(spec?.curves) || !spec.curves.length || (task.requiresDemand !== false && !spec.curves.some(curve => curve.role === "demand"))) errors.push("Reconstruction requires supported curves; empty templates are not complete");
+      if (kind === "chart" && (!Array.isArray(spec?.curves) || !spec.curves.length || (task.requiresDemand !== false && !spec.curves.some(curve => curve.role === "demand")))) errors.push("Chart reconstruction requires supported curves; empty templates are not complete");
       return { id, valid: errors.length === 0, errors, sourceSha256, specSha256: sha256(draft.bytes), notice: "Validation is not correctness or teacher approval." };
     } catch (error) { return { id, valid: false, errors: [...errors, error.message] }; }
   }
@@ -244,7 +248,9 @@ function createWorkflow({ root = path.resolve(__dirname, "..") } = {}) {
       const directory = `${WORK_DIR}/${id}`;
       const manifest = readJson(`${directory}/render-manifest.json`);
       if (manifest.value.sourceSha256 !== inputs.sourceSha256 || manifest.value.specSha256 !== inputs.specSha256) throw new Error("Capture manifest source/spec does not match current inputs");
-      if (manifest.value.rendererSha256 !== sha256(readBytes("graph.js", 1024 * 1024)) || manifest.value.stylesheetSha256 !== sha256(readBytes("graph.css", 1024 * 1024))) throw new Error("Renderer/stylesheet changed: capture and inspect current previews again");
+      if (inputs.draft.value.kind === "data") {
+        if (manifest.value.dataRendererSha256 !== sha256(readBytes("data-chart.js", 1024 * 1024)) || manifest.value.dataStylesheetSha256 !== sha256(readBytes("data-chart.css", 1024 * 1024))) throw new Error("Data renderer/stylesheet changed: capture and inspect current previews again");
+      } else if (manifest.value.rendererSha256 !== sha256(readBytes("graph.js", 1024 * 1024)) || manifest.value.stylesheetSha256 !== sha256(readBytes("graph.css", 1024 * 1024))) throw new Error("Renderer/stylesheet changed: capture and inspect current previews again");
       const expected = ["light", "dark"].flatMap(theme => [390, 1440].map(width => `${directory}/review-${theme}-${width}.png`));
       const screenshots = manifest.value.screenshots;
       if (!Array.isArray(screenshots) || screenshots.length !== 4 || new Set(screenshots.map(s => s?.path)).size !== 4 || screenshots.some(s => !expected.includes(s?.path))) throw new Error("Capture requires exactly the four task-local light/dark 390/1440 screenshots");
@@ -263,7 +269,37 @@ function createWorkflow({ root = path.resolve(__dirname, "..") } = {}) {
     if (saved.version !== 1 || saved.id !== expected.id || saved.status !== "drafted_needs_review" || saved.sourceSha256 !== expected.sourceSha256 || saved.specSha256 !== expected.specSha256 || saved.evidenceSha256 !== expected.evidenceSha256 || saved.specJson !== expected.draft.bytes.toString("utf8") || saved.evidenceJson !== expected.evidence.bytes.toString("utf8")) throw new Error("Submission snapshot is corrupt or does not match current inputs");
     return saved;
   }
-  function taskStatus(task) {
+  function captureRuntimeWarning(id, getRuntimeHashes) {
+    const runtime = getRuntimeHashes();
+    if (!runtime) return undefined;
+    try {
+      const manifest = readJson(`${WORK_DIR}/${id}/render-manifest.json`, MAX_CAPTURE_MANIFEST_BYTES).value;
+      const mismatches = [];
+      if (typeof manifest.rendererSha256 === "string" && manifest.rendererSha256 !== runtime.rendererSha256) mismatches.push("renderer");
+      if (typeof manifest.stylesheetSha256 === "string" && manifest.stylesheetSha256 !== runtime.stylesheetSha256) mismatches.push("stylesheet");
+      return mismatches.length ? {
+        code: "runtime_hash_mismatch",
+        mismatches,
+        message: "Stored capture runtime differs; recapture and inspect before relying on it.",
+      } : undefined;
+    } catch { return undefined; }
+  }
+  function runtimeHashGetter() {
+    let runtimeHashes, runtimeHashesRead = false;
+    return () => {
+      if (!runtimeHashesRead) {
+        runtimeHashesRead = true;
+        try {
+          runtimeHashes = {
+            rendererSha256: sha256(readBytes("graph.js", 1024 * 1024)),
+            stylesheetSha256: sha256(readBytes("graph.css", 1024 * 1024)),
+          };
+        } catch { runtimeHashes = null; }
+      }
+      return runtimeHashes;
+    };
+  }
+  function taskStatus(task, getRuntimeHashes) {
     const output = { id: task.id, paths: paths(task.id), status: "pending" };
     try {
       output.sourceSha256 = sourceHash(task);
@@ -291,11 +327,33 @@ function createWorkflow({ root = path.resolve(__dirname, "..") } = {}) {
         output.reviewStatus = "drafted_needs_review";
         output.snapshot = relative;
         output.fidelityProtocol = inputs.evidence.value.fidelityReview ? "source-inventory-v1" : "legacy-inspection-flags";
+        if (output.fidelityProtocol === "legacy-inspection-flags") {
+          const warning = captureRuntimeWarning(task.id, getRuntimeHashes);
+          if (warning) output.captureWarning = warning;
+        }
       }
     } catch (error) { output.errors = [error.message]; }
     return output;
   }
-  function status() { return { tasks: allTasks().map(taskStatus), notice: "One writer on one synced machine. Submitted means drafted_needs_review, never approved or published." }; }
+  function status(scope) {
+    if (scope !== undefined && (!scope || typeof scope !== "object" || Array.isArray(scope) ||
+      Object.keys(scope).some(key => !["book", "start", "end"].includes(key)) || !["TB-01", "TB-02"].includes(scope.book) ||
+      !Number.isInteger(scope.start) || !Number.isInteger(scope.end) || scope.start < 1 || scope.end < scope.start || scope.end > 99999)) throw new Error("Invalid graph status scope");
+    const getRuntimeHashes = runtimeHashGetter();
+    const selected = allTasks().filter(task => !scope || ((task.book || "TB-01") === scope.book && task.pdfPage >= scope.start && task.pdfPage <= scope.end));
+    return { tasks: selected.map(task => taskStatus(task, getRuntimeHashes)), notice: "One writer on one synced machine. Submitted means drafted_needs_review, never approved or published." };
+  }
+  function packetById(id) {
+    const task = taskFor(id);
+    const state = taskStatus(task, runtimeHashGetter());
+    return {
+      ...packet(task),
+      status: state.status,
+      errors: state.errors || [],
+      ...(state.reason ? { reason: state.reason } : {}),
+      ...(state.captureWarning ? { captureWarning: state.captureWarning } : {}),
+    };
+  }
   function next(book) {
     const state = status();
     if (book !== undefined && !["TB-01", "TB-02"].includes(book)) throw new Error("Usage: next [TB-01|TB-02]");
@@ -338,7 +396,7 @@ function createWorkflow({ root = path.resolve(__dirname, "..") } = {}) {
       return { id, status: "submitted", reviewStatus: "drafted_needs_review", snapshot: relative, sourceSha256: inputs.sourceSha256, specSha256: inputs.specSha256, evidenceSha256: inputs.evidenceSha256 };
     });
   }
-  return { root, paths, init, status, next, validate, audit, submit, enqueuePage, syncOcr, defer };
+  return { root, paths, init, status, next, packet: packetById, validate, audit, submit, enqueuePage, syncOcr, defer };
 }
 
 function cliRoot() {
@@ -363,11 +421,11 @@ function cliRoot() {
 if (require.main === module) {
   try {
     const [command, id, ...extra] = process.argv.slice(2);
-    if (!["init", "status", "next", "validate", "audit", "submit", "enqueue-page", "sync-ocr", "defer"].includes(command) ||
+    if (!["init", "status", "next", "packet", "validate", "audit", "submit", "enqueue-page", "sync-ocr", "defer"].includes(command) ||
         (["init", "status"].includes(command) && (id !== undefined || extra.length)) ||
-        (["validate", "audit", "submit", "sync-ocr"].includes(command) && (!id || extra.length)) ||
+        (["packet", "validate", "audit", "submit", "sync-ocr"].includes(command) && (!id || extra.length)) ||
         (command === "next" && extra.length) || (command === "enqueue-page" && (!id || extra.length !== 1)) ||
-        (command === "defer" && (!id || extra.length !== 1))) throw new Error("Usage: init|status|next [book]|validate <id>|audit <id>|submit <id>|enqueue-page <book> <page>|sync-ocr <book>|defer <id> <reason>");
+        (command === "defer" && (!id || extra.length !== 1))) throw new Error("Usage: init|status|next [book]|packet <id>|validate <id>|audit <id>|submit <id>|enqueue-page <book> <page>|sync-ocr <book>|defer <id> <reason>");
     const workflow = createWorkflow({ root: cliRoot() });
     const result = command === "enqueue-page" ? workflow.enqueuePage(id, Number(extra[0])) : command === "sync-ocr" ? workflow.syncOcr(id) : command === "defer" ? workflow.defer(id, extra[0]) : workflow[command](id);
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

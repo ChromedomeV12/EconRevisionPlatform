@@ -8,7 +8,7 @@ globalThis.EconData = {
       color: "yellow",
       icon: "lightbulb",
       image: "assets/market.jpg",
-      description: "Scarcity, choice and opportunity cost",
+      description: "Scarcity, choice & the economic way of thinking",
     },
     {
       id: "micro",
@@ -17,7 +17,7 @@ globalThis.EconData = {
       color: "green",
       icon: "store",
       image: "assets/market.jpg",
-      description: "Markets, incentives and market failure",
+      description: "Markets, incentives & the choices we make",
     },
     {
       id: "macro",
@@ -26,7 +26,7 @@ globalThis.EconData = {
       color: "blue",
       icon: "landmark",
       image: "assets/city.jpg",
-      description: "Growth, inflation, unemployment and policy",
+      description: "The big picture: output, prices & policy",
     },
     {
       id: "global",
@@ -35,7 +35,7 @@ globalThis.EconData = {
       color: "pink",
       icon: "globe-2",
       image: "assets/trade.jpg",
-      description: "Trade, exchange rates and development",
+      description: "Trade, currencies & economic development",
     },
   ],
   cards: [],

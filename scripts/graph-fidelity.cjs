@@ -9,6 +9,7 @@ function reviewTemplate() {
 
 // This compares recorded observations to geometry, not pixels or economic truth.
 function auditReview(spec, evidence, hashes) {
+  const kind = spec.kind || "chart";
   const errors = [];
   const fail = message => errors.push(message);
   const review = evidence?.fidelityReview;
@@ -17,6 +18,7 @@ function auditReview(spec, evidence, hashes) {
   if (review.manifestSha256 !== hashes.manifestSha256) fail("Fidelity review manifestSha256 is stale");
   const inventory = review.sourceInventory;
   const normalized = value => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : null;
+  if (kind === "chart") {
   if (!inventory || typeof inventory !== "object") fail("Missing sourceInventory");
   else {
     for (const axis of ["x", "y"]) if (normalized(inventory.axes?.[axis]) !== normalized(spec.axes[axis].label)) fail(`Source ${axis} axis label differs from draft`);
@@ -40,6 +42,48 @@ function auditReview(spec, evidence, hashes) {
     }
     const labels = [...new Set(spec.guides.flatMap(g => g.axes.map(axis => spec.points.find(p => p.id === g.point)?.[axis === "x" ? "xLabel" : "yLabel"]).filter(Boolean)))].sort();
     if (!Array.isArray(inventory.guideLabels) || inventory.guideLabels.some(x => typeof x !== "string") || JSON.stringify([...inventory.guideLabels].sort()) !== JSON.stringify(labels)) fail("Symbolic/numeric guide labels differ from source inventory");
+  }
+  } else if (kind === "schematic") {
+    if (!inventory || typeof inventory !== "object" || inventory.kind !== "schematic") fail("Schematic sourceInventory must declare kind:schematic");
+    else {
+      const count = (value, label, expected) => { if (!Number.isInteger(value) || value !== expected) fail(`Source inventory ${label} count differs from draft`); };
+      count(inventory.nodeCount, "node", spec.nodes.length);
+      count(inventory.connectorCount, "connector", (spec.connectors || []).length);
+      count(inventory.bandCount, "band", (spec.bands || []).length);
+      count(inventory.arcCount, "arc", (spec.arcs || []).length);
+      count(inventory.labelCount, "label", (spec.labels || []).length);
+      if (typeof inventory.layout !== "string" || inventory.layout.trim().length < 12 || inventory.layout.length > 1000) fail("Schematic sourceInventory.layout must describe the source arrangement in at least 12 characters");
+    }
+  } else if (kind === "table") {
+    if (!inventory || typeof inventory !== "object" || inventory.kind !== "table") fail("Table sourceInventory must declare kind:table");
+    else {
+      if (!Array.isArray(inventory.columns) || JSON.stringify(inventory.columns) !== JSON.stringify(spec.columns)) fail("Source table columns differ from draft");
+      if (!Array.isArray(inventory.rows) || inventory.rows.length !== spec.rows.length) fail("Source table row count differs from draft");
+      else inventory.rows.forEach((row, i) => {
+        if (typeof row?.label !== "string" || row.label !== spec.rows[i].label || !Array.isArray(row.cells) || JSON.stringify(row.cells) !== JSON.stringify(spec.rows[i].cells)) fail(`Source table row ${i} differs from draft`);
+      });
+    }
+  } else if (kind === "data") {
+    if (!inventory || typeof inventory !== "object" || inventory.kind !== "data") fail("Data sourceInventory must declare kind:data");
+    else {
+      if (!["line", "area", "column"].includes(inventory.chartType)) fail("Data sourceInventory.chartType must be line, area or column");
+      for (const axis of ["x", "y"]) if (normalized(inventory.axes?.[axis]) !== normalized(spec.axes[axis].label)) fail(`Source data ${axis} axis label differs from draft`);
+      if (!Number.isInteger(inventory.seriesCount) || inventory.seriesCount !== spec.series.length) fail("Source data series count differs from draft");
+      if (!Number.isInteger(inventory.barCount) || inventory.barCount !== spec.bars.length) fail("Source data bar count differs from draft");
+      if (!Number.isInteger(inventory.labelCount) || inventory.labelCount !== spec.labels.length) fail("Source data label count differs from draft");
+    }
+  } else if (kind === "multipanel") {
+    if (!inventory || typeof inventory !== "object" || inventory.kind !== "multipanel") fail("Multipanel sourceInventory must declare kind:multipanel");
+    else {
+      if (inventory.panelCount !== spec.panels.length) fail("Source panel count differs from draft");
+      if (!Array.isArray(inventory.panels) || inventory.panels.length !== spec.panels.length) fail("Source panel inventories are missing");
+      else spec.panels.forEach((panel, i) => {
+        const observed = inventory.panels[i];
+        if (!observed || typeof observed !== "object") { fail(`Source panel ${i} inventory missing`); return; }
+        for (const axis of ["x", "y"]) if (normalized(observed.axes?.[axis]) !== normalized(panel.axes[axis].label)) fail(`Source panel ${i} ${axis} axis label differs from draft`);
+        if (!Array.isArray(observed.curves) || observed.curves.length !== panel.curves.length) fail(`Source panel ${i} curve count differs from draft`);
+      });
+    }
   }
   for (const key of CHECKS) {
     const check = review.checks?.[key];
