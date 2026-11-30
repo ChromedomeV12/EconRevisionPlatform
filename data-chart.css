@@ -1,0 +1,51 @@
+/* Standalone data-chart renderer. It does not alter graph.css or the graph renderer hashes. */
+.econ-data-chart {
+  --data-paper: #eff1f5;
+  --data-ink: #4c4f69;
+  --data-grid: #bcc0cc;
+  --data-accent: #1e66f5;
+  --data-muted: #8c8fa1;
+  --data-warning: #d20f39;
+  display: block;
+  width: 100%;
+  max-width: 960px;
+  height: auto;
+  background: var(--data-paper);
+  color: var(--data-ink);
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-size: 18px;
+  letter-spacing: 0;
+  isolation: isolate;
+}
+:root[data-theme="dark"] .econ-data-chart {
+  --data-accent: #2855a0;
+  --data-muted: #6c6f85;
+  --data-warning: #a12d50;
+}
+.econ-data-chart .data-chart-paper { fill: var(--data-paper); }
+.econ-data-chart text {
+  fill: var(--data-ink);
+  font-family: inherit;
+  font-size: 18px;
+  stroke: var(--data-paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  paint-order: stroke fill;
+}
+.econ-data-chart .data-chart-axis { stroke: var(--data-ink); stroke-width: 2; fill: none; }
+.econ-data-chart .data-chart-grid { stroke: var(--data-grid); stroke-width: 1; fill: none; }
+.econ-data-chart .data-chart-tick { font-size: 15px; }
+.econ-data-chart .data-chart-axis-label { font-size: 20px; }
+.econ-data-chart .data-chart-line { fill: none; stroke: var(--data-accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.econ-data-chart .data-chart-area { fill-opacity: 0.25; stroke: none; }
+.econ-data-chart .data-chart-bar { fill-opacity: 0.75; stroke: none; }
+.econ-data-chart .data-chart-tone-accent { stroke: var(--data-accent); fill: var(--data-accent); }
+.econ-data-chart .data-chart-tone-muted { stroke: var(--data-muted); fill: var(--data-muted); }
+.econ-data-chart .data-chart-tone-warning { stroke: var(--data-warning); fill: var(--data-warning); }
+.econ-data-chart .data-chart-line.data-chart-tone-accent { fill: none; stroke: var(--data-accent); }
+.econ-data-chart .data-chart-line.data-chart-tone-muted { fill: none; stroke: var(--data-muted); }
+.econ-data-chart .data-chart-line.data-chart-tone-warning { fill: none; stroke: var(--data-warning); }
+.econ-data-chart .data-chart-area.data-chart-tone-accent { fill: var(--data-accent); fill-opacity: 0.25; stroke: var(--data-accent); }
+.econ-data-chart .data-chart-area.data-chart-tone-muted { fill: var(--data-muted); fill-opacity: 0.25; stroke: var(--data-muted); }
+.econ-data-chart .data-chart-area.data-chart-tone-warning { fill: var(--data-warning); fill-opacity: 0.25; stroke: var(--data-warning); }
+.econ-data-chart .data-chart-series-label { font-size: 16px; }
